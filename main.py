@@ -3,6 +3,20 @@ import pdfplumber
 import pandas as pd
 import numpy as np
 from sys import exit
+from unicodedata import normalize
+
+def text_normalize(text):
+    text = normalize(
+        "NFKC",
+        text
+    )
+
+    text = (
+        text
+        .replace("ي","ی")
+        .replace("ك","ک")
+    )
+    return text
 
 class ShahrBankParser:
 
@@ -13,6 +27,7 @@ class ShahrBankParser:
         self.src_num = src_num
         self.pdfs = pdfs
         self.src_name = src_name
+        self.card_num = card_num
 
     def fix_text(self,text: str) -> str:
         number_pattern = r'\d+(?:[\/\.\-]\d+)*'
@@ -53,7 +68,7 @@ class ShahrBankParser:
                     return ex
         return None
 
-    def extract_from_descrp(self,text:str,src_num):
+    def extract_from_descrp(self,text:str,src_num:str,unfx_text:str):
         dst_num = "نامشخص"
         dst_name = "نامشخص"
         reason = "نامشخص"
@@ -90,13 +105,25 @@ class ShahrBankParser:
             else:
                 if reason != "ضمانت نامه":
                     reason = "کارمزد"
+            if "ﺍﻧﺘﻘﺎﻝ ﮐﺎﺭﺕ" in text:
+                reason = "انتقال کارت"
+                en = self.extract_num(unfx_text)
+                for n in en:
+                    if n != self.card_num:
+                        if n == self.src_num:
+                            continue
+                        elif n != self.src_num:
+                            dst_num = n
         return dst_num,dst_name,reason
                 
     def cycle_descrp(self,series:pd.Series):
         descrp = [[],[],[]]
         for x in series:
-            for lst,value in zip(descrp,self.extract_from_descrp(self.fix_text(x),self.src_num)):
-                lst.append(value)
+            for lst,value in zip(descrp,self.extract_from_descrp(self.fix_text(x),self.src_num,x)):
+                if value is not None:
+                    lst.append(text_normalize(value))
+                else:
+                    lst.append("None")
         return descrp
 
     def get_date(self,text:str):
@@ -119,6 +146,28 @@ class ShahrBankParser:
     
     def create_t_type(self,series1:pd.Series):
         return np.where(series1 > 0,"برداشت","واریز")
+
+    def extract_num(self,text:str):
+        nums = []
+        tnum = []
+        num =0 
+        while (num < len(text)):
+            while num < len(text) and not text[num].isdigit():
+                num += 1
+
+            while num < len(text) and text[num].isdigit():
+                tnum.append(text[num])
+                num += 1
+            
+            if tnum != []:
+                if "IR" in text:
+                    nums.append("IR"+"".join(tnum))
+                else:
+                    nums.append("".join(tnum))
+                tnum = [] 
+        
+        return nums
+
     
     def parse(self):
         result = list()
@@ -129,6 +178,7 @@ class ShahrBankParser:
             temp["date"] = df[9].apply(self.get_date)
             temp["src_num"] = list(self.src_num for _ in range(len(temp["date"])))
             temp["src_name"] = list(self.src_name for _ in range(len(temp["date"])))
+            temp["card_num"] = list(self.card_num for _ in range(len(temp["date"])))
             desc_lists = self.cycle_descrp(df[8])
             temp["dst_num"] = desc_lists[0]
             temp["dst_name"] = desc_lists[1]
@@ -138,7 +188,7 @@ class ShahrBankParser:
             temp["t_type"] = self.create_t_type(self.convert_number(df[6]))
             temp2 = df[8].apply(self.fix_text)
             for i,x in enumerate(temp2):
-                temp.loc[i,["description"]] = re.sub('\\n',' ',x)
+                temp.loc[i,["description"]] = text_normalize(re.sub('\\n',' ',x))
             result.append(temp)
         else:
             end_df:pd.DataFrame = pd.concat(result,ignore_index=True)
@@ -151,10 +201,12 @@ class ParsianBankParser:
     def __init__(self):
         pass
 
-    def setAttributes(self,src_num:str,src_name:str,pdfs,card_num:str = "N/A"):
+    def setAttributes(self,src_num:str,src_name:str,pdfs:str,card_num:str = "N/A"):
         self.src_num = src_num
         self.src_name = src_name
         self.pdfs = pdfs
+        self.card_num = card_num
+
 
     def read_pdf(self,text:str) -> list:
         all_tables = []
@@ -239,7 +291,7 @@ class ParsianBankParser:
             return "".join(extracted)
 
 
-    def extract_from_descrp(self,text:str,src_num):
+    def extract_from_descrp(self,text:str,src_num:str,unfx_text:str):
         dst_num = "نامشخص"
         dst_name = "نامشخص"
         reason = "نامشخص"
@@ -278,6 +330,16 @@ class ParsianBankParser:
             reason = "انتقال وجه"
             if dst_num is None:
                 dst_num = "نامشخص"
+
+        if "ﺍﻧﺘﻘﺎﻝ ﺍﺯ ﮐﺎﺭﺕ" in text:
+            reason = "انتقال کارت"
+            en = self.extract_num(unfx_text)
+            for n in en:
+                if n != self.card_num:
+                    if n == self.src_num:
+                        continue
+                    elif n != self.src_num:
+                        dst_num = n
 
         if "ﮔﻴﺮﻧﺪﻫ" in text:
                 reason = "نامشخص"
@@ -346,6 +408,7 @@ class ParsianBankParser:
             temp["date"] = df[10].apply(self.get_date)
             temp["src_num"] = list(self.src_num for _ in range(len(temp["date"])))
             temp["src_name"] = list(self.src_name for _ in range(len(temp["date"])))
+            temp["card_num"] = list(self.card_num for _ in range(len(temp["date"])))
             desc_lists = self.cycle_descrp(df[11])
             temp["dst_num"] = desc_lists[0]
             temp["dst_name"] = desc_lists[1]
@@ -355,20 +418,45 @@ class ParsianBankParser:
             temp["t_type"] = self.create_t_type(self.convert_number(df[3]))
             temp2 = df[11].apply(self.fix_text)
             for i,x in enumerate(temp2):
-                # temp.loc[i,["description"]] = re.sub('\\n',' ',x)
-                temp.loc[i,["description"]] = "\n".join(reversed(x.split("\n")))
+                temp.loc[i,["description"]] = text_normalize(re.sub('\\n',' ',x))
+                # temp.loc[i,["description"]] = "\n".join(reversed(x.split("\n")))
 
             result.append(temp)
         else:
             end_df:pd.DataFrame = pd.concat(result,ignore_index=True)
             end_df = end_df.sort_values(by=["date"])
             return end_df.reset_index(drop=True)
+    
+    def extract_num(self,text:str):
+        nums = []
+        tnum = []
+        num =0 
+        while (num < len(text)):
+            while num < len(text) and not text[num].isdigit():
+                num += 1
+
+            while num < len(text) and text[num].isdigit():
+                tnum.append(text[num])
+                num += 1
+            
+            if tnum != []:
+                if "IR" in text:
+                    nums.append("IR"+"".join(tnum))
+                else:
+                    nums.append("".join(tnum))
+                tnum = [] 
+        
+        return nums
+
 
     def cycle_descrp(self,series:pd.Series):
         descrp = [[],[],[]]
         for x in series:
-            for lst,value in zip(descrp,self.extract_from_descrp(x,self.src_num)):
-                lst.append(value)
+            for lst,value in zip(descrp,self.extract_from_descrp(x,self.src_num,x)):
+                if value is not None:
+                    lst.append(text_normalize(value))
+                else:
+                    lst.append("None")
         return descrp
     
 
@@ -520,7 +608,10 @@ class TejaratParser:
             if "ﮐﺎﺭﻣﺰﺩ" in t:
                 k = True
             for lst,value in zip(descrp,self.extract_from_desc(x,self.fix_text(x),k)):
-                lst.append(value)
+                if value is not None:
+                    lst.append(text_normalize(value))
+                else:
+                    lst.append("None")
         return descrp
     
     def convert_number(self,series:pd.Series):
@@ -553,7 +644,7 @@ class TejaratParser:
             temp["t_type"] = self.create_t_type(self.convert_number(df[9]))
             temp2 = df[6].apply(self.fix_text)
             for i,x in enumerate(temp2):
-                temp.loc[i,["description"]] = "\n".join(reversed(x.split("\n")))
+                temp.loc[i,["description"]] = text_normalize("\n".join(reversed(x.split("\n"))))
             result.append(temp)
         else:
             end_df:pd.DataFrame = pd.concat(result,ignore_index=True)
